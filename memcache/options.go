@@ -62,7 +62,8 @@ func WithAllocator(alloc Allocator) Option {
 // WithShardKey creates an Option that picks the server of a call from shardKey,
 // not from the item key. Every Client method that takes an item key accepts it.
 // An empty shardKey means no shard key. If a call has several WithShardKey
-// options, the last one wins.
+// options, the last one wins. Write operations with populated Item.ShardKey
+// will prefer to use that shard key instead of an Option one.
 //
 // Use a shard key when items belong together. Without one, GetMulti splits its
 // item keys across servers. With one, a single server gets one request with all

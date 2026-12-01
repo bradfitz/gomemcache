@@ -262,6 +262,12 @@ type Item struct {
 	// Key is the Item's key (250 bytes maximum).
 	Key string
 
+	// ShardKey is the Item's optional key used to pick its server. This
+	// field is not populated for items read from cache. It is only used
+	// for items to be stored in the cache. If not set, the per-method call
+	// shard key option or the Item's Key is used to pick its server.
+	ShardKey string
+
 	// Value is the Item's value.
 	Value []byte
 
@@ -540,9 +546,14 @@ func (c *Client) getConn(addr net.Addr) (*conn, error) {
 }
 
 func (c *Client) onItem(item *Item, shardKey string, fn func(*Client, *bufio.ReadWriter, *Item) error) error {
-	if !legalKey(item.Key) || !legalShardKey(shardKey) {
+	if !legalKey(item.Key) || !legalShardKey(item.ShardKey) || !legalShardKey(shardKey) {
 		return ErrMalformedKey
 	}
+
+	if item.ShardKey != "" {
+		shardKey = item.ShardKey
+	}
+
 	addr, err := c.selector.PickServer(selectorKey(item.Key, shardKey))
 	if err != nil {
 		return err
@@ -964,7 +975,24 @@ func (c *Client) setMulti(items []*Item, batchSize int, opts ...Option) (Storage
 		if !legalKey(item.Key) {
 			return StorageMultiResult{Rejected: len(items)}, ErrMalformedKey
 		}
-		addr, err := c.selector.PickServer(selectorKey(item.Key, shardKey))
+
+		itemShardKey := shardKey
+		if item.ShardKey != "" {
+			if !legalShardKey(item.ShardKey) {
+				return StorageMultiResult{Rejected: len(items)}, ErrMalformedKey
+			}
+
+			// There was a shard key set as an option and a shard key set per item
+			// and they are different from each other. Return an error here since this
+			// indicates a bug in the way the caller is using this client.
+			if shardKey != "" && shardKey != item.ShardKey {
+				return StorageMultiResult{Rejected: len(items)}, ErrMalformedKey
+			}
+
+			itemShardKey = item.ShardKey
+		}
+
+		addr, err := c.selector.PickServer(selectorKey(item.Key, itemShardKey))
 		if err != nil {
 			return StorageMultiResult{Rejected: len(items)}, err
 		}
@@ -1139,7 +1167,8 @@ func (c *Client) replace(rw *bufio.ReadWriter, item *Item) error {
 // the calls.
 //
 // The item that Get returns does not hold the shard key. If a call stored the
-// item with a shard key, pass the same shard key to CompareAndSwap.
+// item with a shard key, pass the same shard key to CompareAndSwap or set
+// the shard key on the item to CompareAndSwap.
 func (c *Client) CompareAndSwap(item *Item, opts ...Option) error {
 	return c.onItem(item, shardKeyOf(opts), (*Client).cas)
 }
