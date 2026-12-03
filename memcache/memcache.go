@@ -122,18 +122,6 @@ func serverErrorFromLine(line []byte) error {
 	return fmt.Errorf("%w: %s", ErrServerError, msg)
 }
 
-func legalKey(key string) bool {
-	if len(key) > 250 {
-		return false
-	}
-	for i := 0; i < len(key); i++ {
-		if key[i] <= ' ' || key[i] == 0x7f {
-			return false
-		}
-	}
-	return true
-}
-
 func nextPowerTwo(n int) int {
 	if n <= 1 {
 		return 1
@@ -162,6 +150,20 @@ var (
 	versionPrefix           = []byte("VERSION")
 	valuePrefix             = []byte("VALUE ")
 )
+
+// LegalKey returns true if the provided string is an allowed Memcached
+// key, false otherwise.
+func LegalKey(key string) bool {
+	if len(key) > 250 {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		if key[i] <= ' ' || key[i] == 0x7f {
+			return false
+		}
+	}
+	return true
+}
 
 // New returns a memcache client using the provided server(s)
 // with equal weight. If a server is listed multiple times,
@@ -546,7 +548,7 @@ func (c *Client) getConn(addr net.Addr) (*conn, error) {
 }
 
 func (c *Client) onItem(item *Item, shardKey string, fn func(*Client, *bufio.ReadWriter, *Item) error) error {
-	if !legalKey(item.Key) || !legalShardKey(item.ShardKey) || !legalShardKey(shardKey) {
+	if !LegalKey(item.Key) || !legalShardKey(item.ShardKey) || !legalShardKey(shardKey) {
 		return ErrMalformedKey
 	}
 
@@ -600,7 +602,7 @@ func (c *Client) Touch(key string, seconds int32, opts ...Option) (err error) {
 // withKeyAddr validates itemKey and shardKey, and calls fn with the address of
 // the server that handles the call.
 func (c *Client) withKeyAddr(itemKey, shardKey string, fn func(net.Addr) error) (err error) {
-	if !legalKey(itemKey) || !legalShardKey(shardKey) {
+	if !LegalKey(itemKey) || !legalShardKey(shardKey) {
 		return ErrMalformedKey
 	}
 	addr, err := c.selector.PickServer(selectorKey(itemKey, shardKey))
@@ -788,7 +790,7 @@ func (c *Client) keysByServer(itemKeys []string, shardKey string) (map[net.Addr]
 
 	if shardKey != "" {
 		for _, key := range itemKeys {
-			if !legalKey(key) {
+			if !LegalKey(key) {
 				return nil, ErrMalformedKey
 			}
 		}
@@ -804,7 +806,7 @@ func (c *Client) keysByServer(itemKeys []string, shardKey string) (map[net.Addr]
 	}
 
 	for _, key := range itemKeys {
-		if !legalKey(key) {
+		if !LegalKey(key) {
 			return nil, ErrMalformedKey
 		}
 		addr, err := c.selector.PickServer(key)
@@ -972,7 +974,7 @@ func (c *Client) setMulti(items []*Item, batchSize int, opts ...Option) (Storage
 
 	itemMap := make(map[net.Addr][]*Item)
 	for _, item := range items {
-		if !legalKey(item.Key) {
+		if !LegalKey(item.Key) {
 			return StorageMultiResult{Rejected: len(items)}, ErrMalformedKey
 		}
 
@@ -1178,7 +1180,7 @@ func (c *Client) cas(rw *bufio.ReadWriter, item *Item) error {
 }
 
 func (c *Client) populateOne(rw *bufio.ReadWriter, verb string, item *Item) error {
-	if !legalKey(item.Key) {
+	if !LegalKey(item.Key) {
 		return ErrMalformedKey
 	}
 	var err error

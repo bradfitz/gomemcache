@@ -26,7 +26,7 @@ func shardKeyOf(opts []Option) string {
 // legalShardKey reports whether shardKey is empty, which means no shard key, or
 // follows the rule of an item key.
 func legalShardKey(shardKey string) bool {
-	return shardKey == "" || legalKey(shardKey)
+	return shardKey == "" || LegalKey(shardKey)
 }
 
 func selectorKey(itemKey, shardKey string) string {

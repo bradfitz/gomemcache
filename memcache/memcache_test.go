@@ -38,6 +38,37 @@ import (
 	"time"
 )
 
+func TestLegalKey(t *testing.T) {
+	for name, tc := range map[string]struct {
+		key   string
+		legal bool
+	}{
+		"whitespace": {
+			key:   "some thing",
+			legal: false,
+		},
+		"too long": {
+			key:   strings.Repeat("a", 251),
+			legal: false,
+		},
+		"invalid char": {
+			key:   "foo\x7F",
+			legal: false,
+		},
+		"valid": {
+			key:   "something-1",
+			legal: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := LegalKey(tc.key)
+			if res != tc.legal {
+				t.Errorf("key %q was not validated correctly. expected LegalKey = %t but got LegalKey = %t", tc.key, tc.legal, res)
+			}
+		})
+	}
+}
+
 func startServer(t testing.TB, host string, port int) {
 	cmd := exec.Command("memcached", "-p", strconv.Itoa(port))
 	if err := cmd.Start(); err != nil {
