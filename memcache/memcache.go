@@ -548,7 +548,7 @@ func (c *Client) getConn(addr net.Addr) (*conn, error) {
 }
 
 func (c *Client) onItem(item *Item, shardKey string, fn func(*Client, *bufio.ReadWriter, *Item) error) error {
-	if !LegalKey(item.Key) || !legalShardKey(item.ShardKey) || !legalShardKey(shardKey) {
+	if !LegalKey(item.Key) || !LegalShardKey(item.ShardKey) || !LegalShardKey(shardKey) {
 		return ErrMalformedKey
 	}
 
@@ -602,7 +602,7 @@ func (c *Client) Touch(key string, seconds int32, opts ...Option) (err error) {
 // withKeyAddr validates itemKey and shardKey, and calls fn with the address of
 // the server that handles the call.
 func (c *Client) withKeyAddr(itemKey, shardKey string, fn func(net.Addr) error) (err error) {
-	if !LegalKey(itemKey) || !legalShardKey(shardKey) {
+	if !LegalKey(itemKey) || !LegalShardKey(shardKey) {
 		return ErrMalformedKey
 	}
 	addr, err := c.selector.PickServer(selectorKey(itemKey, shardKey))
@@ -782,7 +782,7 @@ func (c *Client) GetMulti(ctx context.Context, keys []string, opts ...Option) (m
 // When shardKey is not empty, all keys form one group for the server of the
 // shard key. The group is the keys slice itself, not a copy.
 func (c *Client) keysByServer(itemKeys []string, shardKey string) (map[net.Addr][]string, error) {
-	if !legalShardKey(shardKey) {
+	if !LegalShardKey(shardKey) {
 		return nil, ErrMalformedKey
 	}
 
@@ -968,7 +968,7 @@ func (c *Client) setMulti(items []*Item, batchSize int, opts ...Option) (Storage
 	}
 
 	shardKey := shardKeyOf(opts)
-	if !legalShardKey(shardKey) {
+	if !LegalShardKey(shardKey) {
 		return StorageMultiResult{Rejected: len(items)}, ErrMalformedKey
 	}
 
@@ -980,7 +980,7 @@ func (c *Client) setMulti(items []*Item, batchSize int, opts ...Option) (Storage
 
 		itemShardKey := shardKey
 		if item.ShardKey != "" {
-			if !legalShardKey(item.ShardKey) {
+			if !LegalShardKey(item.ShardKey) {
 				return StorageMultiResult{Rejected: len(items)}, ErrMalformedKey
 			}
 

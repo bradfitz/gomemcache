@@ -23,9 +23,9 @@ func shardKeyOf(opts []Option) string {
 	return newOptions(opts...).ShardKey
 }
 
-// legalShardKey reports whether shardKey is empty, which means no shard key, or
+// LegalShardKey reports whether shardKey is empty, which means no shard key, or
 // follows the rule of an item key.
-func legalShardKey(shardKey string) bool {
+func LegalShardKey(shardKey string) bool {
 	return shardKey == "" || LegalKey(shardKey)
 }
 
