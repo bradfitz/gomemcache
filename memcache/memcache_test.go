@@ -19,9 +19,7 @@ package memcache
 
 import (
 	"bufio"
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -36,6 +34,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestLegalKey(t *testing.T) {
@@ -61,19 +62,14 @@ func TestLegalKey(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			res := LegalKey(tc.key)
-			if res != tc.legal {
-				t.Errorf("key %q was not validated correctly. expected LegalKey = %t but got LegalKey = %t", tc.key, tc.legal, res)
-			}
+			require.Equal(t, tc.legal, LegalKey(tc.key), "key %q was not validated correctly", tc.key)
 		})
 	}
 }
 
 func startServer(t testing.TB, host string, port int) {
 	cmd := exec.Command("memcached", "-p", strconv.Itoa(port))
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("unable to start memcached server on port %d: %s", port, err)
-	}
+	require.NoError(t, cmd.Start(), "unable to start memcached server on port %d", port)
 
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
@@ -100,14 +96,12 @@ func waitForServer(t testing.TB, dialAddr string, timeout time.Duration) {
 		waited += step
 	}
 
-	t.Fatalf("gave up waiting for memcached after %s", timeout)
+	require.Failf(t, "gave up waiting for memcached", "gave up after %s", timeout)
 }
 
 func prepareServer(t testing.TB, dialAddr string) {
 	c, err := net.Dial("tcp", dialAddr)
-	if err != nil {
-		t.Fatalf("unable to connect to memcached %s to prepare: %s", dialAddr, err)
-	}
+	require.NoError(t, err, "unable to connect to memcached %s to prepare", dialAddr)
 	_, _ = c.Write([]byte("flush_all\r\n"))
 	_ = c.Close()
 }
@@ -129,9 +123,7 @@ func TestStripedServers(t *testing.T) {
 	dialAddr2 := net.JoinHostPort("localhost", strconv.Itoa(11231))
 
 	servers := &ServerList{}
-	if err := servers.SetServers(dialAddr1, dialAddr2); err != nil {
-		t.Fatalf("unable to set servers in selector: %s", err)
-	}
+	require.NoError(t, servers.SetServers(dialAddr1, dialAddr2), "unable to set servers in selector")
 
 	c := NewStripedFromSelector(servers, 2)
 	t.Cleanup(c.Close)
@@ -143,9 +135,7 @@ func TestStripedServers(t *testing.T) {
 func TestUnixSocket(t *testing.T) {
 	sock := path.Join(t.TempDir(), fmt.Sprintf("test-gomemcache-%d.sock", os.Getpid()))
 	cmd := exec.Command("memcached", "-s", sock)
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("unable to start memcached server over unix socket %s: %s", sock, err)
-	}
+	require.NoError(t, cmd.Start(), "unable to start memcached server over unix socket %s", sock)
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
@@ -165,128 +155,72 @@ func TestUnixSocket(t *testing.T) {
 	testWithClient(t, c)
 }
 
-func mustSetF(t *testing.T, c *Client) func(*Item) {
-	return func(it *Item) {
-		if err := c.Set(it); err != nil {
-			t.Fatalf("failed to Set %#v: %v", *it, err)
-		}
-	}
-}
-
 func testWithClient(t *testing.T, c *Client) {
-	checkErr := func(err error, format string, args ...interface{}) {
-		if err != nil {
-			t.Fatalf(format, args...)
-		}
-	}
-	mustSet := mustSetF(t, c)
-
 	t.Run("get and set", func(t *testing.T) {
 		foo := &Item{Key: "foo", Value: []byte("fooval"), Flags: 123}
-		err := c.Set(foo)
-		checkErr(err, "first set(foo): %v", err)
-		err = c.Set(foo)
-		checkErr(err, "second set(foo): %v", err)
+		require.NoError(t, c.Set(foo))
+		require.NoError(t, c.Set(foo))
 
 		it, err := c.Get("foo")
-		checkErr(err, "get(foo): %v", err)
-		if it.Key != "foo" {
-			t.Errorf("get(foo) Key = %q, want foo", it.Key)
-		}
-		if string(it.Value) != "fooval" {
-			t.Errorf("get(foo) Value = %q, want fooval", string(it.Value))
-		}
-		if it.Flags != 123 {
-			t.Errorf("get(foo) Flags = %v, want 123", it.Flags)
-		}
+		require.NoError(t, err)
+		assert.Equal(t, "foo", it.Key)
+		assert.Equal(t, "fooval", string(it.Value))
+		assert.Equal(t, uint32(123), it.Flags)
 	})
 
 	t.Run("get and set unicode key", func(t *testing.T) {
 		quxKey := "Hello_世界"
 		qux := &Item{Key: quxKey, Value: []byte("hello world")}
-		err := c.Set(qux)
-		checkErr(err, "first set(Hello_世界): %v", err)
+		require.NoError(t, c.Set(qux))
+
 		it, err := c.Get(quxKey)
-		checkErr(err, "get(Hello_世界): %v", err)
-		if it.Key != quxKey {
-			t.Errorf("get(Hello_世界) Key = %q, want Hello_世界", it.Key)
-		}
-		if string(it.Value) != "hello world" {
-			t.Errorf("get(Hello_世界) Value = %q, want hello world", string(it.Value))
-		}
+		require.NoError(t, err)
+		assert.Equal(t, quxKey, it.Key)
+		assert.Equal(t, "hello world", string(it.Value))
 	})
 
 	t.Run("get and set zero-length item", func(t *testing.T) {
 		foo := &Item{Key: "zerofoo"} // memcached allows values of zero length
-		err := c.Set(foo)
-		checkErr(err, "first set(zerofoo): %v", err)
-		err = c.Set(foo)
-		checkErr(err, "second set(zerofoo): %v", err)
+		require.NoError(t, c.Set(foo))
+		require.NoError(t, c.Set(foo))
 
 		it, err := c.Get("zerofoo")
-		checkErr(err, "get(zerofoo): %v", err)
-		if it.Key != "zerofoo" {
-			t.Errorf("get(zerofoo) Key = %q, want zerofoo", it.Key)
-		}
-		if string(it.Value) != "" {
-			t.Errorf("get(zerofoo) Value = %q, want empty", string(it.Value))
-		}
-		if it.Flags != 0 {
-			t.Errorf("get(zerofoo) Flags = %v, want 0", it.Flags)
-		}
+		require.NoError(t, err)
+		assert.Equal(t, "zerofoo", it.Key)
+		assert.Empty(t, it.Value)
+		assert.Zero(t, it.Flags)
 	})
 
 	t.Run("set malformed keys", func(t *testing.T) {
 		malFormed := &Item{Key: "foo bar", Value: []byte("foobarval")}
-		err := c.Set(malFormed)
-		if err != ErrMalformedKey {
-			t.Errorf("set(foo bar) should return ErrMalformedKey instead of %v", err)
-		}
+		assert.ErrorIs(t, c.Set(malFormed), ErrMalformedKey)
+
 		malFormed = &Item{Key: "foo" + string(rune(0x7f)), Value: []byte("foobarval")}
-		err = c.Set(malFormed)
-		if err != ErrMalformedKey {
-			t.Errorf("set(foo<0x7f>) should return ErrMalformedKey instead of %v", err)
-		}
+		assert.ErrorIs(t, c.Set(malFormed), ErrMalformedKey)
 	})
 
 	t.Run("add", func(t *testing.T) {
 		bar := &Item{Key: "bar", Value: []byte("barval")}
-		err := c.Add(bar)
-		checkErr(err, "first add(foo): %v", err)
-		if err := c.Add(bar); err != ErrNotStored {
-			t.Fatalf("second add(foo) want ErrNotStored, got %v", err)
-		}
+		require.NoError(t, c.Add(bar))
+		require.ErrorIs(t, c.Add(bar), ErrNotStored)
 	})
 
 	t.Run("replace", func(t *testing.T) {
 		baz := &Item{Key: "baz", Value: []byte("bazvalue")}
-		if err := c.Replace(baz); err != ErrNotStored {
-			t.Fatalf("expected replace(baz) to return ErrNotStored, got %v", err)
-		}
+		require.ErrorIs(t, c.Replace(baz), ErrNotStored)
 
 		bar := &Item{Key: "bar", Value: []byte("barval")}
-		err := c.Replace(bar)
-		checkErr(err, "replaced(foo): %v", err)
+		require.NoError(t, c.Replace(bar))
 	})
 
 	t.Run("getmulti", func(t *testing.T) {
 		m, err := c.GetMulti(context.Background(), []string{"foo", "bar"})
-		checkErr(err, "GetMulti: %v", err)
-		if g, e := len(m), 2; g != e {
-			t.Errorf("GetMulti: got len(map) = %d, want = %d", g, e)
-		}
-		if _, ok := m["foo"]; !ok {
-			t.Fatalf("GetMulti: didn't get key 'foo'")
-		}
-		if _, ok := m["bar"]; !ok {
-			t.Fatalf("GetMulti: didn't get key 'bar'")
-		}
-		if g, e := string(m["foo"].Value), "fooval"; g != e {
-			t.Errorf("GetMulti: foo: got %q, want %q", g, e)
-		}
-		if g, e := string(m["bar"].Value), "barval"; g != e {
-			t.Errorf("GetMulti: bar: got %q, want %q", g, e)
-		}
+		require.NoError(t, err)
+		assert.Len(t, m, 2)
+		require.Contains(t, m, "foo")
+		require.Contains(t, m, "bar")
+		assert.Equal(t, "fooval", string(m["foo"].Value))
+		assert.Equal(t, "barval", string(m["bar"].Value))
 	})
 
 	t.Run("getmulti context cancellation", func(t *testing.T) {
@@ -294,16 +228,12 @@ func testWithClient(t *testing.T, c *Client) {
 		cancel() // Cancel immediately
 
 		m, err := c.GetMulti(ctx, []string{"foo", "bar"})
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("GetMulti with cancelled context: got err=%v, want wrapped context.Canceled", err)
-		}
-		if m != nil {
-			t.Errorf("GetMulti with cancelled context: got map=%v, want=nil", m)
-		}
+		assert.ErrorIs(t, err, context.Canceled)
+		assert.Nil(t, m)
 	})
 
 	t.Run("getmulti doesn't allocate after context cancellation", func(t *testing.T) {
-		mustSet(&Item{Key: "large1", Value: make([]byte, 1000)})
+		require.NoError(t, c.Set(&Item{Key: "large1", Value: make([]byte, 1000)}))
 
 		// Fetch more keys to increase the chance of the cancellation happening during fetching.
 		requestedKeys := slices.Repeat([]string{"large1"}, 1000)
@@ -329,9 +259,7 @@ func testWithClient(t *testing.T, c *Client) {
 
 			allocator := &mockAllocator{get: func(sz int) *[]byte {
 				time.Sleep(10 * time.Microsecond) // Slow down allocation to make the
-				if !allowedAllocations.Load() {
-					t.Errorf("GetMulti allocated memory after context was cancelled")
-				}
+				assert.True(t, allowedAllocations.Load(), "GetMulti allocated memory after context was cancelled")
 				s := make([]byte, sz)
 				return &s
 			}}
@@ -345,8 +273,8 @@ func testWithClient(t *testing.T, c *Client) {
 
 	t.Run("getmulti context cancellation during response parsing", func(t *testing.T) {
 		// Set up items with some data
-		mustSet(&Item{Key: "large1", Value: make([]byte, 1000)})
-		mustSet(&Item{Key: "large2", Value: make([]byte, 1000)})
+		require.NoError(t, c.Set(&Item{Key: "large1", Value: make([]byte, 1000)}))
+		require.NoError(t, c.Set(&Item{Key: "large2", Value: make([]byte, 1000)}))
 
 		ctx, cancel := context.WithCancel(context.Background())
 
@@ -366,17 +294,13 @@ func testWithClient(t *testing.T, c *Client) {
 		err := <-errCh
 		m := <-resultCh
 
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("GetMulti with cancelled context during parsing: got err=%v, want wrapped context.Canceled", err)
-		}
-		if m != nil {
-			t.Errorf("GetMulti with cancelled context during parsing: got map=%v, want=nil", m)
-		}
+		assert.ErrorIs(t, err, context.Canceled)
+		assert.Nil(t, m)
 
 		// Connection should still be usable - test with a simple get
 		_, err = c.Get("foo")
-		if err != nil && err != ErrCacheMiss {
-			t.Errorf("Connection should be usable after cancelled GetMulti: got err=%v", err)
+		if err != nil {
+			assert.ErrorIs(t, err, ErrCacheMiss, "connection should be usable after cancelled GetMulti")
 		}
 	})
 
@@ -385,26 +309,16 @@ func testWithClient(t *testing.T, c *Client) {
 		items := getItems(numItems)
 
 		res, err := c.SetMulti(items, 4)
-		checkErr(err, "fatal error from SetMulti: %s", err)
-		if res.Stored != numItems {
-			t.Fatalf("expected %d items to be stored, got %d. res: %+v", numItems, res.Stored, res)
-		}
-		if res.Failed != 0 {
-			t.Fatalf("expected %d items to be failed, got %d. res: %+v", 0, res.Failed, res)
-		}
-		if res.Rejected != 0 {
-			t.Fatalf("expected %d items to be rejected, got %d. res: %+v", 0, res.Rejected, res)
-		}
+		require.NoError(t, err)
+		require.Equal(t, numItems, res.Stored)
+		require.Zero(t, res.Failed, "res: %+v", res)
+		require.Zero(t, res.Rejected, "res: %+v", res)
 
 		for _, item := range items {
 			read, err := c.Get(item.Key)
-			checkErr(err, "failed to fetch stored '%s'", item.Key)
-			if read.Flags != item.Flags {
-				t.Fatalf("flags for %s not set. expected %d. got %d", item.Key, item.Flags, read.Flags)
-			}
-			if !bytes.Equal(item.Value, read.Value) {
-				t.Fatalf("payload for %s does not match expected value. expected %s. got %s", item.Key, string(item.Value), string(read.Value))
-			}
+			require.NoError(t, err, "failed to fetch stored %q", item.Key)
+			require.Equal(t, item.Flags, read.Flags, "flags for %s not set", item.Key)
+			require.Equal(t, item.Value, read.Value, "payload for %s does not match expected value", item.Key)
 		}
 	})
 
@@ -415,60 +329,43 @@ func testWithClient(t *testing.T, c *Client) {
 		}
 
 		res, err := c.SetMulti(items, 1)
-		if res.Rejected != len(items) {
-			t.Fatalf("expected %d items to be rejected from SetMulti for invalid key, got %d. res: %+v", len(items), res.Rejected, res)
-		}
-		if err == nil {
-			t.Fatalf("expected fatal error from SetMulti for invalid key: %+v", res)
-		}
+		require.Equal(t, len(items), res.Rejected, "res: %+v", res)
+		require.Error(t, err, "expected fatal error from SetMulti for invalid key: %+v", res)
 	})
 
 	t.Run("delete", func(t *testing.T) {
-		err := c.Delete("foo")
-		checkErr(err, "Delete: %v", err)
-		_, err = c.Get("foo")
-		if err != ErrCacheMiss {
-			t.Errorf("post-Delete want ErrCacheMiss, got %v", err)
-		}
+		require.NoError(t, c.Delete("foo"))
+		_, err := c.Get("foo")
+		require.ErrorIs(t, err, ErrCacheMiss)
 	})
 
 	t.Run("incr decr", func(t *testing.T) {
-		mustSet(&Item{Key: "num", Value: []byte("42")})
+		require.NoError(t, c.Set(&Item{Key: "num", Value: []byte("42")}))
 		n, err := c.Increment("num", 8)
-		checkErr(err, "Increment num + 8: %v", err)
-		if n != 50 {
-			t.Fatalf("Increment num + 8: want=50, got=%d", n)
-		}
+		require.NoError(t, err)
+		require.Equal(t, uint64(50), n)
+
 		n, err = c.Decrement("num", 49)
-		checkErr(err, "Decrement: %v", err)
-		if n != 1 {
-			t.Fatalf("Decrement 49: want=1, got=%d", n)
-		}
-		err = c.Delete("num")
-		checkErr(err, "delete num: %v", err)
+		require.NoError(t, err)
+		require.Equal(t, uint64(1), n)
+
+		require.NoError(t, c.Delete("num"))
 		_, err = c.Increment("num", 1)
-		if err != ErrCacheMiss {
-			t.Fatalf("increment post-delete: want ErrCacheMiss, got %v", err)
-		}
-		mustSet(&Item{Key: "num", Value: []byte("not-numeric")})
+		require.ErrorIs(t, err, ErrCacheMiss)
+
+		require.NoError(t, c.Set(&Item{Key: "num", Value: []byte("not-numeric")}))
 		_, err = c.Increment("num", 1)
-		if err == nil || !strings.Contains(err.Error(), "client error") {
-			t.Fatalf("increment non-number: want client error, got %v", err)
-		}
+		require.ErrorContains(t, err, "client error")
 	})
 
 	t.Run("delete all", func(t *testing.T) {
-		err := c.DeleteAll()
-		checkErr(err, "DeleteAll: %v", err)
-		_, err = c.Get("bar")
-		if err != ErrCacheMiss {
-			t.Errorf("post-DeleteAll want ErrCacheMiss, got %v", err)
-		}
+		require.NoError(t, c.DeleteAll())
+		_, err := c.Get("bar")
+		require.ErrorIs(t, err, ErrCacheMiss)
 	})
 
 	t.Run("ping", func(t *testing.T) {
-		err := c.Ping()
-		checkErr(err, "error ping: %s", err)
+		require.NoError(t, c.Ping())
 	})
 
 	t.Run("touch", func(t *testing.T) {
@@ -476,61 +373,45 @@ func testWithClient(t *testing.T, c *Client) {
 	})
 
 	t.Run("compare and swap", func(t *testing.T) {
-		mustSet(&Item{Key: "cas", Value: []byte("v1")})
+		require.NoError(t, c.Set(&Item{Key: "cas", Value: []byte("v1")}))
 		it, err := c.Get("cas")
-		checkErr(err, "get(cas): %v", err)
-		if it.CasID == 0 {
-			t.Fatal("get(cas) CasID = 0, want the token returned by gets")
-		}
+		require.NoError(t, err)
+		require.NotZero(t, it.CasID, "want the token returned by gets")
 
 		// A CAS built from the token stores; it may change any field but Key.
 		fresh := &Item{Key: "cas", Value: []byte("v2"), Expiration: 60, CasID: it.CasID}
-		err = c.CompareAndSwap(fresh)
-		checkErr(err, "cas with current token: %v", err)
+		require.NoError(t, c.CompareAndSwap(fresh))
 
 		// That store bumped the token, so the same token now conflicts.
-		if err := c.CompareAndSwap(fresh); err != ErrCASConflict {
-			t.Fatalf("cas with stale token want ErrCASConflict, got %v", err)
-		}
+		require.ErrorIs(t, c.CompareAndSwap(fresh), ErrCASConflict)
+
 		// An item re-created under the same key has a new token too.
-		checkErr(c.Delete("cas"), "delete(cas)")
-		checkErr(c.Add(&Item{Key: "cas", Value: []byte("v3")}), "add(cas)")
-		if err := c.CompareAndSwap(fresh); err != ErrCASConflict {
-			t.Fatalf("cas after re-add want ErrCASConflict, got %v", err)
-		}
-		checkErr(c.Delete("cas"), "delete(cas)")
-		if err := c.CompareAndSwap(fresh); err != ErrCacheMiss {
-			t.Fatalf("cas on a missing key want ErrCacheMiss, got %v", err)
-		}
+		require.NoError(t, c.Delete("cas"))
+		require.NoError(t, c.Add(&Item{Key: "cas", Value: []byte("v3")}))
+		require.ErrorIs(t, c.CompareAndSwap(fresh), ErrCASConflict)
+
+		require.NoError(t, c.Delete("cas"))
+		require.ErrorIs(t, c.CompareAndSwap(fresh), ErrCacheMiss)
 	})
 
 	t.Run("get with allocator", func(t *testing.T) {
 		foo := &Item{Key: "foo", Value: []byte("fooval"), Flags: 123}
-		err := c.Set(foo)
-		checkErr(err, "first set(foo): %v", err)
+		require.NoError(t, c.Set(foo))
 
 		alloc := newTestAllocator(len(foo.Value) + 2)
 		it, err := c.Get("foo", WithAllocator(alloc))
-		checkErr(err, "get(foo): %v", err)
+		require.NoError(t, err)
 		t.Cleanup(func() {
 			alloc.Put(&it.Value)
 		})
 
-		if it.Key != "foo" {
-			t.Errorf("get(foo) Key = %q, want foo", it.Key)
-		}
-		if string(it.Value) != "fooval" {
-			t.Errorf("get(foo) Value = %q, want fooval", string(it.Value))
-		}
-		if alloc.numGets != 1 {
-			t.Errorf("get(foo) num gets from Allocator = %d, want 1", alloc.numGets)
-		}
+		assert.Equal(t, "foo", it.Key)
+		assert.Equal(t, "fooval", string(it.Value))
+		assert.Equal(t, 1, alloc.numGets)
 	})
 }
 
 func testTouchWithClient(t *testing.T, c *Client) {
-	mustSet := mustSetF(t, c)
-
 	const secondsToExpiry = int32(2)
 
 	// We will set foo and bar to expire in 2 seconds, then we'll keep touching
@@ -540,34 +421,19 @@ func testTouchWithClient(t *testing.T, c *Client) {
 	bar := &Item{Key: "bar", Value: []byte("barval"), Expiration: secondsToExpiry}
 
 	setTime := time.Now()
-	mustSet(foo)
-	mustSet(bar)
+	require.NoError(t, c.Set(foo))
+	require.NoError(t, c.Set(bar))
 
 	for s := 0; s < 3; s++ {
 		time.Sleep(1 * time.Second)
-		err := c.Touch(foo.Key, secondsToExpiry)
-		if nil != err {
-			t.Errorf("error touching foo: %v", err.Error())
-		}
+		require.NoError(t, c.Touch(foo.Key, secondsToExpiry), "error touching foo")
 	}
 
 	_, err := c.Get("foo")
-	if err != nil {
-		if err == ErrCacheMiss {
-			t.Fatalf("touching failed to keep item foo alive")
-		} else {
-			t.Fatalf("unexpected error retrieving foo after touching: %v", err.Error())
-		}
-	}
+	require.NoError(t, err, "touching failed to keep item foo alive")
 
 	_, err = c.Get("bar")
-	if nil == err {
-		t.Fatalf("item bar did not expire within %v seconds", time.Since(setTime).Seconds())
-	} else {
-		if err != ErrCacheMiss {
-			t.Fatalf("unexpected error retrieving bar: %v", err.Error())
-		}
-	}
+	require.ErrorIs(t, err, ErrCacheMiss, "item bar did not expire within %v seconds", time.Since(setTime).Seconds())
 }
 
 func TestClient_releaseIdleConnections(t *testing.T) {
@@ -587,14 +453,10 @@ func TestClient_releaseIdleConnections(t *testing.T) {
 
 	getConn := func(c *Client) *conn {
 		addr, err := c.selector.PickServer("test")
-		if err != nil {
-			t.Fatalf("unexpected error picking server: %v", err.Error())
-		}
+		require.NoError(t, err, "unexpected error picking server")
 
 		connection, err := c.getConn(addr)
-		if err != nil {
-			t.Fatalf("unexpected error getting connection: %v", err.Error())
-		}
+		require.NoError(t, err, "unexpected error getting connection")
 
 		return connection
 	}
@@ -624,12 +486,8 @@ func TestClient_releaseIdleConnections(t *testing.T) {
 		c.releaseIdleConnections()
 
 		numRecentlyUsed, numIdle := countFreeConns(c)
-		if numRecentlyUsed != 0 {
-			t.Fatalf("expected %d recently used connections but got %d", 0, numRecentlyUsed)
-		}
-		if numIdle != 0 {
-			t.Fatalf("expected %d idle connections but got %d", 0, numIdle)
-		}
+		require.Equal(t, 0, numRecentlyUsed)
+		require.Equal(t, 0, numIdle)
 	})
 
 	t.Run("should not release recently used connections", func(t *testing.T) {
@@ -643,12 +501,8 @@ func TestClient_releaseIdleConnections(t *testing.T) {
 		c.releaseIdleConnections()
 
 		numRecentlyUsed, numIdle := countFreeConns(c)
-		if numRecentlyUsed != 2 {
-			t.Fatalf("expected %d recently used connections but got %d", 2, numRecentlyUsed)
-		}
-		if numIdle != 0 {
-			t.Fatalf("expected %d idle connections but got %d", 0, numIdle)
-		}
+		require.Equal(t, 2, numRecentlyUsed)
+		require.Equal(t, 0, numIdle)
 	})
 
 	t.Run("should release idle connections while honoring the configured headroom", func(t *testing.T) {
@@ -668,12 +522,8 @@ func TestClient_releaseIdleConnections(t *testing.T) {
 		c.releaseIdleConnections()
 
 		numRecentlyUsed, numIdle := countFreeConns(c)
-		if numRecentlyUsed != 2 {
-			t.Fatalf("expected %d recently used connections but got %d", 2, numRecentlyUsed)
-		}
-		if numIdle != 1 {
-			t.Fatalf("expected %d idle connections but got %d", 1, numIdle)
-		}
+		require.Equal(t, 2, numRecentlyUsed)
+		require.Equal(t, 1, numIdle)
 	})
 
 	t.Run("should release all idle connections if headroom is zero", func(t *testing.T) {
@@ -693,12 +543,8 @@ func TestClient_releaseIdleConnections(t *testing.T) {
 		c.releaseIdleConnections()
 
 		numRecentlyUsed, numIdle := countFreeConns(c)
-		if numRecentlyUsed != 2 {
-			t.Fatalf("expected %d recently used connections but got %d", 2, numRecentlyUsed)
-		}
-		if numIdle != 0 {
-			t.Fatalf("expected %d idle connections but got %d", 0, numIdle)
-		}
+		require.Equal(t, 2, numRecentlyUsed)
+		require.Equal(t, 0, numIdle)
 	})
 
 	t.Run("should not release idle connections if headroom is disabled (negative value)", func(t *testing.T) {
@@ -718,12 +564,8 @@ func TestClient_releaseIdleConnections(t *testing.T) {
 		c.releaseIdleConnections()
 
 		numRecentlyUsed, numIdle := countFreeConns(c)
-		if numRecentlyUsed != 2 {
-			t.Fatalf("expected %d recently used connections but got %d", 2, numRecentlyUsed)
-		}
-		if numIdle != 2 {
-			t.Fatalf("expected %d idle connections but got %d", 2, numIdle)
-		}
+		require.Equal(t, 2, numRecentlyUsed)
+		require.Equal(t, 2, numIdle)
 	})
 
 	t.Run("should not release idle connections if headroom is 100%", func(t *testing.T) {
@@ -743,12 +585,8 @@ func TestClient_releaseIdleConnections(t *testing.T) {
 		c.releaseIdleConnections()
 
 		numRecentlyUsed, numIdle := countFreeConns(c)
-		if numRecentlyUsed != 2 {
-			t.Fatalf("expected %d recently used connections but got %d", 2, numRecentlyUsed)
-		}
-		if numIdle != 2 {
-			t.Fatalf("expected %d idle connections but got %d", 2, numIdle)
-		}
+		require.Equal(t, 2, numRecentlyUsed)
+		require.Equal(t, 2, numIdle)
 	})
 
 	t.Run("should allow to set an headroom percentage > 100%", func(t *testing.T) {
@@ -768,12 +606,8 @@ func TestClient_releaseIdleConnections(t *testing.T) {
 		c.releaseIdleConnections()
 
 		numRecentlyUsed, numIdle := countFreeConns(c)
-		if numRecentlyUsed != 1 {
-			t.Fatalf("expected %d recently used connections but got %d", 1, numRecentlyUsed)
-		}
-		if numIdle != 2 {
-			t.Fatalf("expected %d idle connections but got %d", 2, numIdle)
-		}
+		require.Equal(t, 1, numRecentlyUsed)
+		require.Equal(t, 2, numIdle)
 	})
 
 	t.Run("should keep all idle connections open if the computed headroom is greater than the number of available free connections", func(t *testing.T) {
@@ -793,12 +627,8 @@ func TestClient_releaseIdleConnections(t *testing.T) {
 		c.releaseIdleConnections()
 
 		numRecentlyUsed, numIdle := countFreeConns(c)
-		if numRecentlyUsed != 1 {
-			t.Fatalf("expected %d recently used connections but got %d", 1, numRecentlyUsed)
-		}
-		if numIdle != 3 {
-			t.Fatalf("expected %d idle connections but got %d", 3, numIdle)
-		}
+		require.Equal(t, 1, numRecentlyUsed)
+		require.Equal(t, 3, numIdle)
 	})
 }
 
@@ -814,27 +644,20 @@ func TestClient_GetMulti_ContextCancelled(t *testing.T) {
 		}()
 
 		req := <-srvReqs
-		if string(req) != "gets key1 key2\r\n" {
-			t.Fatalf("unexpected GetMulti request: got %s", string(req))
-		}
+		require.Equal(t, "gets key1 key2\r\n", req)
 
 		// Send only a header portion of the response, causing the client to block, waiting for the rest.
-		if _, err := io.WriteString(srvw, "VALUE key1 0 5\r\n"); err != nil {
-			t.Fatalf("write GetMulti response header: %v", err)
-		}
+		_, err := io.WriteString(srvw, "VALUE key1 0 5\r\n")
+		require.NoError(t, err, "write GetMulti response header")
 
 		// Cancel context immediately to trigger cancellation during parsing
 		cancel()
 
 		// Send the rest of the response to unblock the client and to trigger the connection draining.
-		if _, err := io.WriteString(srvw, "abcde\r\nVALUE key2 0 3\r\nabc\r\nEND\r\n"); err != nil {
-			t.Fatalf("write GetMulti response: %v", err)
-		}
+		_, err = io.WriteString(srvw, "abcde\r\nVALUE key2 0 3\r\nabc\r\nEND\r\n")
+		require.NoError(t, err, "write GetMulti response")
 
-		err := <-errCh
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("GetMulti with cancelled context during parsing: got err=%v, want context.Canceled", err)
-		}
+		require.ErrorIs(t, <-errCh, context.Canceled)
 	})
 
 	t.Run("should respect context cancelled when connection draining fails", func(t *testing.T) {
@@ -848,28 +671,21 @@ func TestClient_GetMulti_ContextCancelled(t *testing.T) {
 		}()
 
 		req := <-srvReqs
-		if string(req) != "gets key1 key2\r\n" {
-			t.Fatalf("unexpected GetMulti request: got %s", string(req))
-		}
+		require.Equal(t, "gets key1 key2\r\n", req)
 
 		// Send only a header portion of the response, causing the client to block, waiting for the rest.
-		if _, err := io.WriteString(srvw, "VALUE key1 0 5\r\n"); err != nil {
-			t.Fatalf("write GetMulti response header: %v", err)
-		}
+		_, err := io.WriteString(srvw, "VALUE key1 0 5\r\n")
+		require.NoError(t, err, "write GetMulti response header")
 
 		// Cancel context immediately to trigger cancellation during parsing
 		cancel()
 
 		// This chunk of the response isn't complete, because it doesn't end with "END\r\n".
 		// Draining this request will cause the connection to timeout. This shouldn't be visible to the caller, because the context was already cancelled.
-		if _, err := io.WriteString(srvw, "abcde\r\nVALUE key2 0 3\r\n"); err != nil {
-			t.Fatalf("write GetMulti response: %v", err)
-		}
+		_, err = io.WriteString(srvw, "abcde\r\nVALUE key2 0 3\r\n")
+		require.NoError(t, err, "write GetMulti response")
 
-		err := <-errCh
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("GetMulti with cancelled context during parsing: got err=%v, want context.Canceled", err)
-		}
+		require.ErrorIs(t, <-errCh, context.Canceled)
 	})
 }
 
@@ -892,9 +708,7 @@ func TestServerError_KeepsConnectionOpen(t *testing.T) {
 	assertReusable := func(t *testing.T, c *Client, srvw io.Writer, srvReqs <-chan string) {
 		t.Helper()
 
-		if got := countFreeConns(c); got != 1 {
-			t.Fatalf("free conns after SERVER_ERROR: got %d, want 1", got)
-		}
+		require.Equal(t, 1, countFreeConns(c), "free conns after SERVER_ERROR")
 
 		errCh := make(chan error)
 		go func() {
@@ -902,16 +716,11 @@ func TestServerError_KeepsConnectionOpen(t *testing.T) {
 			errCh <- err
 		}()
 
-		if req := <-srvReqs; req != "gets foo\r\n" {
-			t.Fatalf("unexpected follow-up request: %q", req)
-		}
-		if _, err := io.WriteString(srvw, "END\r\n"); err != nil {
-			t.Fatalf("write follow-up response: %v", err)
-		}
+		require.Equal(t, "gets foo\r\n", <-srvReqs, "unexpected follow-up request")
+		_, err := io.WriteString(srvw, "END\r\n")
+		require.NoError(t, err, "write follow-up response")
 
-		if err := <-errCh; !errors.Is(err, ErrCacheMiss) {
-			t.Fatalf("follow-up Get on reused connection: got err=%v, want ErrCacheMiss", err)
-		}
+		require.ErrorIs(t, <-errCh, ErrCacheMiss, "follow-up Get on reused connection")
 	}
 
 	t.Run("Set", func(t *testing.T) {
@@ -922,21 +731,14 @@ func TestServerError_KeepsConnectionOpen(t *testing.T) {
 			errCh <- c.Set(&Item{Key: "foo", Value: []byte("hello")})
 		}()
 
-		if req := <-srvReqs; req != "set foo 0 0 5\r\n" {
-			t.Fatalf("unexpected request: %q", req)
-		}
+		require.Equal(t, "set foo 0 0 5\r\n", <-srvReqs)
 		<-srvReqs // data block
-		if _, err := io.WriteString(srvw, "SERVER_ERROR object too large for cache\r\n"); err != nil {
-			t.Fatalf("write response: %v", err)
-		}
+		_, err := io.WriteString(srvw, "SERVER_ERROR object too large for cache\r\n")
+		require.NoError(t, err, "write response")
 
-		err := <-errCh
-		if !errors.Is(err, ErrServerError) {
-			t.Fatalf("Set: got err=%v, want ErrServerError", err)
-		}
-		if want := "memcache: server error: object too large for cache"; err.Error() != want {
-			t.Fatalf("Set: got err=%q, want %q", err.Error(), want)
-		}
+		err = <-errCh
+		require.ErrorIs(t, err, ErrServerError)
+		require.EqualError(t, err, "memcache: server error: object too large for cache")
 
 		assertReusable(t, c, srvw, srvReqs)
 	})
@@ -950,16 +752,11 @@ func TestServerError_KeepsConnectionOpen(t *testing.T) {
 			errCh <- err
 		}()
 
-		if req := <-srvReqs; req != "gets foo\r\n" {
-			t.Fatalf("unexpected request: %q", req)
-		}
-		if _, err := io.WriteString(srvw, "SERVER_ERROR out of memory writing get response\r\n"); err != nil {
-			t.Fatalf("write response: %v", err)
-		}
+		require.Equal(t, "gets foo\r\n", <-srvReqs)
+		_, err := io.WriteString(srvw, "SERVER_ERROR out of memory writing get response\r\n")
+		require.NoError(t, err, "write response")
 
-		if err := <-errCh; !errors.Is(err, ErrServerError) {
-			t.Fatalf("Get: got err=%v, want ErrServerError", err)
-		}
+		require.ErrorIs(t, <-errCh, ErrServerError)
 
 		assertReusable(t, c, srvw, srvReqs)
 	})
@@ -972,16 +769,11 @@ func TestServerError_KeepsConnectionOpen(t *testing.T) {
 			errCh <- c.Delete("foo")
 		}()
 
-		if req := <-srvReqs; req != "delete foo\r\n" {
-			t.Fatalf("unexpected request: %q", req)
-		}
-		if _, err := io.WriteString(srvw, "SERVER_ERROR temporary failure\r\n"); err != nil {
-			t.Fatalf("write response: %v", err)
-		}
+		require.Equal(t, "delete foo\r\n", <-srvReqs)
+		_, err := io.WriteString(srvw, "SERVER_ERROR temporary failure\r\n")
+		require.NoError(t, err, "write response")
 
-		if err := <-errCh; !errors.Is(err, ErrServerError) {
-			t.Fatalf("Delete: got err=%v, want ErrServerError", err)
-		}
+		require.ErrorIs(t, <-errCh, ErrServerError)
 
 		assertReusable(t, c, srvw, srvReqs)
 	})
@@ -995,16 +787,11 @@ func TestServerError_KeepsConnectionOpen(t *testing.T) {
 			errCh <- err
 		}()
 
-		if req := <-srvReqs; req != "incr foo 1\r\n" {
-			t.Fatalf("unexpected request: %q", req)
-		}
-		if _, err := io.WriteString(srvw, "SERVER_ERROR temporary failure\r\n"); err != nil {
-			t.Fatalf("write response: %v", err)
-		}
+		require.Equal(t, "incr foo 1\r\n", <-srvReqs)
+		_, err := io.WriteString(srvw, "SERVER_ERROR temporary failure\r\n")
+		require.NoError(t, err, "write response")
 
-		if err := <-errCh; !errors.Is(err, ErrServerError) {
-			t.Fatalf("Increment: got err=%v, want ErrServerError", err)
-		}
+		require.ErrorIs(t, <-errCh, ErrServerError)
 
 		assertReusable(t, c, srvw, srvReqs)
 	})
@@ -1019,17 +806,13 @@ func TestServerError_KeepsConnectionOpen(t *testing.T) {
 
 		<-srvReqs // command line
 		<-srvReqs // data block
-		if _, err := io.WriteString(srvw, "BOGUS RESPONSE\r\n"); err != nil {
-			t.Fatalf("write response: %v", err)
-		}
+		_, err := io.WriteString(srvw, "BOGUS RESPONSE\r\n")
+		require.NoError(t, err, "write response")
 
-		err := <-errCh
-		if err == nil || errors.Is(err, ErrServerError) {
-			t.Fatalf("Set: got err=%v, want a non-ErrServerError error", err)
-		}
-		if got := countFreeConns(c); got != 0 {
-			t.Fatalf("free conns after unexpected response: got %d, want 0", got)
-		}
+		err = <-errCh
+		require.Error(t, err)
+		require.NotErrorIs(t, err, ErrServerError)
+		require.Equal(t, 0, countFreeConns(c), "free conns after unexpected response")
 	})
 }
 
@@ -1380,9 +1163,7 @@ func TestWithShardKey(t *testing.T) {
 	}
 
 	servers := &ServerList{}
-	if err := servers.SetServers(addrs...); err != nil {
-		t.Fatalf("unable to set servers in selector: %s", err)
-	}
+	require.NoError(t, servers.SetServers(addrs...), "unable to set servers in selector")
 	selector := &recordingSelector{ServerSelector: servers}
 	c := NewFromSelector(selector)
 	t.Cleanup(c.Close)
@@ -1393,140 +1174,95 @@ func TestWithShardKey(t *testing.T) {
 		keys := storeItems(t, c, servers, "found", 20, "object-a")
 
 		got, err := c.GetMulti(ctx, keys, WithShardKey("object-a"))
-		if err != nil {
-			t.Fatalf("GetMulti: %v", err)
-		}
-		if len(got) != len(keys) {
-			t.Fatalf("GetMulti found %d of %d items", len(got), len(keys))
-		}
+		require.NoError(t, err)
+		require.Len(t, got, len(keys))
 		for _, key := range keys {
-			if string(got[key].Value) != key {
-				t.Fatalf("GetMulti returned value %q for key %q", got[key].Value, key)
-			}
+			require.Equal(t, key, string(got[key].Value), "value for key %q", key)
 		}
 
 		holders := 0
 		for i, d := range direct {
 			onServer, err := d.GetMulti(ctx, keys)
-			if err != nil {
-				t.Fatalf("GetMulti on server %d: %v", i, err)
-			}
+			require.NoError(t, err, "GetMulti on server %d", i)
 			switch len(onServer) {
 			case len(keys):
 				holders++
 			case 0:
 			default:
-				t.Fatalf("server %d holds %d of %d items, want all or none", i, len(onServer), len(keys))
+				require.Failf(t, "server holds some of the items", "server %d holds %d of %d items, want all or none", i, len(onServer), len(keys))
 			}
 		}
-		if holders != 1 {
-			t.Fatalf("%d servers hold the items, want 1", holders)
-		}
+		require.Equal(t, 1, holders, "number of servers that hold the items")
 	})
 
 	t.Run("GetMulti without the shard key misses the items that Set stored with one", func(t *testing.T) {
 		keys := storeItems(t, c, servers, "missed", 20, "object-b")
 
 		got, err := c.GetMulti(ctx, keys)
-		if err != nil {
-			t.Fatalf("GetMulti: %v", err)
-		}
-		if len(got) >= len(keys) {
-			t.Fatalf("GetMulti found %d of %d items without the shard key", len(got), len(keys))
-		}
+		require.NoError(t, err)
+		require.Less(t, len(got), len(keys), "GetMulti found all the items without the shard key")
 	})
 
 	t.Run("GetMulti with the shard key asks the selector once, with the shard key", func(t *testing.T) {
 		keys := storeItems(t, c, servers, "once", 5, "object-c")
 		selector.reset()
 
-		if _, err := c.GetMulti(ctx, keys, WithShardKey("object-c")); err != nil {
-			t.Fatalf("GetMulti: %v", err)
-		}
-		if got := selector.pickedKeys(); !slices.Equal(got, []string{"object-c"}) {
-			t.Fatalf("the selector picked %q, want only the shard key", got)
-		}
+		_, err := c.GetMulti(ctx, keys, WithShardKey("object-c"))
+		require.NoError(t, err)
+		require.Equal(t, []string{"object-c"}, selector.pickedKeys(), "the selector should pick only the shard key")
 	})
 
 	t.Run("GetMulti without the shard key asks the selector for each key", func(t *testing.T) {
 		keys := storeItems(t, c, servers, "each", 5, "")
 		selector.reset()
 
-		if _, err := c.GetMulti(ctx, keys); err != nil {
-			t.Fatalf("GetMulti: %v", err)
-		}
-		picked := selector.pickedKeys()
-		slices.Sort(picked)
-		want := slices.Clone(keys)
-		slices.Sort(want)
-		if !slices.Equal(picked, want) {
-			t.Fatalf("the selector picked %q, want %q", picked, want)
-		}
+		_, err := c.GetMulti(ctx, keys)
+		require.NoError(t, err)
+		require.ElementsMatch(t, keys, selector.pickedKeys())
 	})
 
 	t.Run("GetMulti with the shard key and no keys asks no server", func(t *testing.T) {
 		selector.reset()
 
 		got, err := c.GetMulti(ctx, nil, WithShardKey("object-d"))
-		if err != nil {
-			t.Fatalf("GetMulti: %v", err)
-		}
-		if got == nil || len(got) != 0 {
-			t.Fatalf("GetMulti returned %v, want an empty map", got)
-		}
-		if picked := selector.pickedKeys(); len(picked) != 0 {
-			t.Fatalf("the selector picked %q, want nothing", picked)
-		}
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		require.Empty(t, got)
+		require.Empty(t, selector.pickedKeys(), "the selector should pick nothing")
 	})
 
 	t.Run("GetMulti with the shard key returns ErrMalformedKey for an illegal key", func(t *testing.T) {
 		selector.reset()
 
 		_, err := c.GetMulti(ctx, []string{"legal", "not legal"}, WithShardKey("object-e"))
-		if !errors.Is(err, ErrMalformedKey) {
-			t.Fatalf("GetMulti returned %v, want ErrMalformedKey", err)
-		}
-		if picked := selector.pickedKeys(); len(picked) != 0 {
-			t.Fatalf("the selector picked %q, want nothing", picked)
-		}
+		require.ErrorIs(t, err, ErrMalformedKey)
+		require.Empty(t, selector.pickedKeys(), "the selector should pick nothing")
 	})
 
 	t.Run("Get finds an item that Set stored with the shard key", func(t *testing.T) {
 		key := "get-key"
 		shardKey := stringOnOtherServer(t, servers, key)
-		if err := c.Set(&Item{Key: key, Value: []byte("v")}, WithShardKey(shardKey)); err != nil {
-			t.Fatalf("Set: %v", err)
-		}
+		require.NoError(t, c.Set(&Item{Key: key, Value: []byte("v")}, WithShardKey(shardKey)))
 
 		item, err := c.Get(key, WithShardKey(shardKey))
-		if err != nil {
-			t.Fatalf("Get: %v", err)
-		}
-		if string(item.Value) != "v" {
-			t.Fatalf("Get returned value %q, want %q", item.Value, "v")
-		}
-		if _, err := c.Get(key); !errors.Is(err, ErrCacheMiss) {
-			t.Fatalf("Get without the shard key returned %v, want ErrCacheMiss", err)
-		}
+		require.NoError(t, err)
+		require.Equal(t, "v", string(item.Value))
+
+		_, err = c.Get(key)
+		require.ErrorIs(t, err, ErrCacheMiss, "Get without the shard key")
 	})
 
 	t.Run("Get finds an item that Set stored with the per-item shard key", func(t *testing.T) {
 		key := "get-key-per-item"
 		shardKey := stringOnOtherServer(t, servers, key)
-		if err := c.Set(&Item{Key: key, ShardKey: shardKey, Value: []byte("v")}); err != nil {
-			t.Fatalf("Set: %v", err)
-		}
+		require.NoError(t, c.Set(&Item{Key: key, ShardKey: shardKey, Value: []byte("v")}))
 
 		item, err := c.Get(key, WithShardKey(shardKey))
-		if err != nil {
-			t.Fatalf("Get: %v", err)
-		}
-		if string(item.Value) != "v" {
-			t.Fatalf("Get returned value %q, want %q", item.Value, "v")
-		}
-		if _, err := c.Get(key); !errors.Is(err, ErrCacheMiss) {
-			t.Fatalf("Get without the shard key returned %v, want ErrCacheMiss", err)
-		}
+		require.NoError(t, err)
+		require.Equal(t, "v", string(item.Value))
+
+		_, err = c.Get(key)
+		require.ErrorIs(t, err, ErrCacheMiss, "Get without the shard key")
 	})
 
 	t.Run("Add and Replace use the server of the shard key", func(t *testing.T) {
@@ -1534,26 +1270,14 @@ func TestWithShardKey(t *testing.T) {
 		shardKey := stringOnOtherServer(t, servers, key)
 		withShardKey := WithShardKey(shardKey)
 
-		if err := c.Replace(&Item{Key: key, Value: []byte("1")}, withShardKey); !errors.Is(err, ErrNotStored) {
-			t.Fatalf("Replace of a missing item returned %v, want ErrNotStored", err)
-		}
-		if err := c.Add(&Item{Key: key, Value: []byte("1")}, withShardKey); err != nil {
-			t.Fatalf("Add: %v", err)
-		}
-		if err := c.Add(&Item{Key: key, Value: []byte("2")}, withShardKey); !errors.Is(err, ErrNotStored) {
-			t.Fatalf("Add of an existing item returned %v, want ErrNotStored", err)
-		}
-		if err := c.Replace(&Item{Key: key, Value: []byte("3")}, withShardKey); err != nil {
-			t.Fatalf("Replace: %v", err)
-		}
+		require.ErrorIs(t, c.Replace(&Item{Key: key, Value: []byte("1")}, withShardKey), ErrNotStored, "Replace of a missing item")
+		require.NoError(t, c.Add(&Item{Key: key, Value: []byte("1")}, withShardKey))
+		require.ErrorIs(t, c.Add(&Item{Key: key, Value: []byte("2")}, withShardKey), ErrNotStored, "Add of an existing item")
+		require.NoError(t, c.Replace(&Item{Key: key, Value: []byte("3")}, withShardKey))
 
 		item, err := c.Get(key, withShardKey)
-		if err != nil {
-			t.Fatalf("Get: %v", err)
-		}
-		if string(item.Value) != "3" {
-			t.Fatalf("Get returned value %q, want %q", item.Value, "3")
-		}
+		require.NoError(t, err)
+		require.Equal(t, "3", string(item.Value))
 	})
 
 	t.Run("Add and Replace use the server of the per-item shard key", func(t *testing.T) {
@@ -1561,129 +1285,89 @@ func TestWithShardKey(t *testing.T) {
 		shardKey := stringOnOtherServer(t, servers, key)
 		withShardKey := WithShardKey(shardKey)
 
-		if err := c.Replace(&Item{Key: key, ShardKey: shardKey, Value: []byte("1")}); !errors.Is(err, ErrNotStored) {
-			t.Fatalf("Replace of a missing item returned %v, want ErrNotStored", err)
-		}
-		if err := c.Add(&Item{Key: key, ShardKey: shardKey, Value: []byte("1")}); err != nil {
-			t.Fatalf("Add: %v", err)
-		}
-		if err := c.Add(&Item{Key: key, Value: []byte("2")}, withShardKey); !errors.Is(err, ErrNotStored) {
-			t.Fatalf("Add of an existing item returned %v, want ErrNotStored", err)
-		}
-		if err := c.Replace(&Item{Key: key, Value: []byte("3")}, withShardKey); err != nil {
-			t.Fatalf("Replace: %v", err)
-		}
+		require.ErrorIs(t, c.Replace(&Item{Key: key, ShardKey: shardKey, Value: []byte("1")}), ErrNotStored, "Replace of a missing item")
+		require.NoError(t, c.Add(&Item{Key: key, ShardKey: shardKey, Value: []byte("1")}))
+		require.ErrorIs(t, c.Add(&Item{Key: key, Value: []byte("2")}, withShardKey), ErrNotStored, "Add of an existing item")
+		require.NoError(t, c.Replace(&Item{Key: key, Value: []byte("3")}, withShardKey))
 
 		item, err := c.Get(key, withShardKey)
-		if err != nil {
-			t.Fatalf("Get: %v", err)
-		}
-		if string(item.Value) != "3" {
-			t.Fatalf("Get returned value %q, want %q", item.Value, "3")
-		}
+		require.NoError(t, err)
+		require.Equal(t, "3", string(item.Value))
 	})
 
 	t.Run("CompareAndSwap swaps an item that sits on the server of the shard key", func(t *testing.T) {
 		key := "cas-key"
 		shardKey := stringOnOtherServer(t, servers, key)
 		withShardKey := WithShardKey(shardKey)
-		if err := c.Set(&Item{Key: key, Value: []byte("old")}, withShardKey); err != nil {
-			t.Fatalf("Set: %v", err)
-		}
+		require.NoError(t, c.Set(&Item{Key: key, Value: []byte("old")}, withShardKey))
 
 		item, err := c.Get(key, withShardKey)
-		if err != nil {
-			t.Fatalf("Get: %v", err)
-		}
+		require.NoError(t, err)
 		item.Value = []byte("new")
-		if err := c.CompareAndSwap(item, withShardKey); err != nil {
-			t.Fatalf("CompareAndSwap: %v", err)
-		}
+		require.NoError(t, c.CompareAndSwap(item, withShardKey))
 
 		item, err = c.Get(key, withShardKey)
-		if err != nil {
-			t.Fatalf("Get after CompareAndSwap: %v", err)
-		}
-		if string(item.Value) != "new" {
-			t.Fatalf("Get returned value %q, want %q", item.Value, "new")
-		}
+		require.NoError(t, err)
+		require.Equal(t, "new", string(item.Value))
 	})
 
 	t.Run("CompareAndSwap swaps an item that sits on the server of the per-item shard key", func(t *testing.T) {
 		key := "cas-key-per-item"
 		shardKey := stringOnOtherServer(t, servers, key)
 		withShardKey := WithShardKey(shardKey)
-		if err := c.Set(&Item{Key: key, Value: []byte("old")}, withShardKey); err != nil {
-			t.Fatalf("Set: %v", err)
-		}
+		require.NoError(t, c.Set(&Item{Key: key, Value: []byte("old")}, withShardKey))
 
 		item, err := c.Get(key, withShardKey)
-		if err != nil {
-			t.Fatalf("Get: %v", err)
-		}
+		require.NoError(t, err)
 		item.Value = []byte("new")
 		item.ShardKey = shardKey
-		if err := c.CompareAndSwap(item); err != nil {
-			t.Fatalf("CompareAndSwap: %v", err)
-		}
+		require.NoError(t, c.CompareAndSwap(item))
 
 		item, err = c.Get(key, withShardKey)
-		if err != nil {
-			t.Fatalf("Get after CompareAndSwap: %v", err)
-		}
-		if string(item.Value) != "new" {
-			t.Fatalf("Get returned value %q, want %q", item.Value, "new")
-		}
+		require.NoError(t, err)
+		require.Equal(t, "new", string(item.Value))
 	})
 
 	t.Run("Touch, Increment, Decrement and Delete act on an item that sits on the server of the shard key", func(t *testing.T) {
 		key := "counter-key"
 		shardKey := stringOnOtherServer(t, servers, key)
 		withShardKey := WithShardKey(shardKey)
-		if err := c.Set(&Item{Key: key, Value: []byte("10")}, withShardKey); err != nil {
-			t.Fatalf("Set: %v", err)
-		}
+		require.NoError(t, c.Set(&Item{Key: key, Value: []byte("10")}, withShardKey))
 
-		if err := c.Touch(key, 100, withShardKey); err != nil {
-			t.Fatalf("Touch: %v", err)
-		}
-		if got, err := c.Increment(key, 5, withShardKey); err != nil || got != 15 {
-			t.Fatalf("Increment returned %d, %v, want 15, nil", got, err)
-		}
-		if got, err := c.Decrement(key, 3, withShardKey); err != nil || got != 12 {
-			t.Fatalf("Decrement returned %d, %v, want 12, nil", got, err)
-		}
-		if err := c.Delete(key, withShardKey); err != nil {
-			t.Fatalf("Delete: %v", err)
-		}
-		if _, err := c.Get(key, withShardKey); !errors.Is(err, ErrCacheMiss) {
-			t.Fatalf("Get after Delete returned %v, want ErrCacheMiss", err)
-		}
+		require.NoError(t, c.Touch(key, 100, withShardKey))
+
+		got, err := c.Increment(key, 5, withShardKey)
+		require.NoError(t, err)
+		require.Equal(t, uint64(15), got)
+
+		got, err = c.Decrement(key, 3, withShardKey)
+		require.NoError(t, err)
+		require.Equal(t, uint64(12), got)
+
+		require.NoError(t, c.Delete(key, withShardKey))
+		_, err = c.Get(key, withShardKey)
+		require.ErrorIs(t, err, ErrCacheMiss, "Get after Delete")
 	})
 
 	t.Run("SetMulti acts on an item that sits on the server of the shard key", func(t *testing.T) {
 		key := "setmulti-key"
 		shardKey := stringOnOtherServer(t, servers, key)
 		withShardKey := WithShardKey(shardKey)
-		if _, err := c.SetMulti([]*Item{{Key: key, Expiration: 300, Value: []byte("10")}}, 1, withShardKey); err != nil {
-			t.Fatalf("SetMulti: %v", err)
-		}
-		_, err := c.Get(key, withShardKey)
-		if err != nil {
-			t.Fatalf("Get: %v", err)
-		}
+		_, err := c.SetMulti([]*Item{{Key: key, Expiration: 300, Value: []byte("10")}}, 1, withShardKey)
+		require.NoError(t, err)
+
+		_, err = c.Get(key, withShardKey)
+		require.NoError(t, err)
 	})
 
 	t.Run("SetMulti acts on an item that sits on the server of the per-item shard key", func(t *testing.T) {
 		key := "setmulti-key-per-item"
 		shardKey := stringOnOtherServer(t, servers, key)
-		if _, err := c.SetMulti([]*Item{{Key: key, ShardKey: shardKey, Expiration: 300, Value: []byte("10")}}, 1); err != nil {
-			t.Fatalf("SetMulti: %v", err)
-		}
-		_, err := c.Get(key, WithShardKey(shardKey))
-		if err != nil {
-			t.Fatalf("Get: %v", err)
-		}
+		_, err := c.SetMulti([]*Item{{Key: key, ShardKey: shardKey, Expiration: 300, Value: []byte("10")}}, 1)
+		require.NoError(t, err)
+
+		_, err = c.Get(key, WithShardKey(shardKey))
+		require.NoError(t, err)
 	})
 
 	t.Run("SetMulti acts on items that set on multiple servers by per-item shard key", func(t *testing.T) {
@@ -1696,30 +1380,19 @@ func TestWithShardKey(t *testing.T) {
 			{Key: "set-multi-key-per-item-b-2", ShardKey: shardKeyB, Expiration: 180, Value: []byte("4")},
 		}
 		res, err := c.SetMulti(items, 2)
-		if err != nil {
-			t.Fatalf("SetMulti: %v", err)
-		}
-		if res.Stored != len(items) {
-			t.Fatalf("SetMulti results not stored: %v", res)
-		}
+		require.NoError(t, err)
+		require.Equal(t, len(items), res.Stored, "SetMulti results: %+v", res)
 
 		for _, item := range items {
 			got, err := c.Get(item.Key, WithShardKey(item.ShardKey))
-			if err != nil {
-				t.Fatalf("Get: %v", err)
-			}
-
-			if !bytes.Equal(got.Value, item.Value) {
-				t.Fatalf("Get: expected %v, got %v", item.Value, got.Value)
-			}
+			require.NoError(t, err, "Get %q", item.Key)
+			require.Equal(t, item.Value, got.Value, "value for key %q", item.Key)
 		}
 	})
 
 	t.Run("SetMulti returns an error for conflicting option and per-item shard keys", func(t *testing.T) {
 		_, err := c.SetMulti([]*Item{{Key: "key-1", ShardKey: "shard-key-1", Expiration: 30, Value: []byte("1")}}, 1, WithShardKey("shard-key-2"))
-		if !errors.Is(err, ErrMalformedKey) {
-			t.Fatalf("SetMulti: expected %v, got %v", ErrMalformedKey, err)
-		}
+		require.ErrorIs(t, err, ErrMalformedKey)
 	})
 
 	t.Run("GetMulti with the shard key returns the items that arrived before a server error", func(t *testing.T) {
@@ -1737,28 +1410,22 @@ func TestWithShardKey(t *testing.T) {
 
 		select {
 		case req := <-srvReqs:
-			if req != "gets key1 key2\r\n" {
-				t.Fatalf("GetMulti sent %q, want one gets command with the item keys only", req)
-			}
+			require.Equal(t, "gets key1 key2\r\n", req, "GetMulti should send one gets command with the item keys only")
 		case res := <-resCh:
-			t.Fatalf("GetMulti returned %v before it sent a request", res.err)
+			require.Failf(t, "GetMulti returned before it sent a request", "err: %v", res.err)
 		case <-time.After(5 * time.Second):
-			t.Fatalf("GetMulti sent no request")
+			require.Fail(t, "GetMulti sent no request")
 		}
-		if _, err := io.WriteString(srvw, "VALUE key1 0 5 1\r\nhello\r\nSERVER_ERROR out of memory\r\n"); err != nil {
-			t.Fatalf("write the server response: %v", err)
-		}
+		_, err := io.WriteString(srvw, "VALUE key1 0 5 1\r\nhello\r\nSERVER_ERROR out of memory\r\n")
+		require.NoError(t, err, "write the server response")
 
 		select {
 		case res := <-resCh:
-			if !errors.Is(res.err, ErrServerError) {
-				t.Fatalf("GetMulti returned %v, want ErrServerError", res.err)
-			}
-			if item, ok := res.items["key1"]; !ok || string(item.Value) != "hello" {
-				t.Fatalf("GetMulti returned %v, want the item that arrived before the error", res.items)
-			}
+			require.ErrorIs(t, res.err, ErrServerError)
+			require.Contains(t, res.items, "key1", "GetMulti should return the item that arrived before the error")
+			require.Equal(t, "hello", string(res.items["key1"].Value))
 		case <-time.After(5 * time.Second):
-			t.Fatalf("GetMulti did not return")
+			require.Fail(t, "GetMulti did not return")
 		}
 	})
 
@@ -1767,37 +1434,26 @@ func TestWithShardKey(t *testing.T) {
 		t.Cleanup(noServers.Close)
 
 		_, err := noServers.GetMulti(ctx, []string{"key"}, WithShardKey("object-h"))
-		if !errors.Is(err, ErrNoServers) {
-			t.Fatalf("GetMulti returned %v, want ErrNoServers", err)
-		}
+		require.ErrorIs(t, err, ErrNoServers)
 	})
 
 	t.Run("GetMulti returns the items of a live server together with the error of a dead server", func(t *testing.T) {
 		mixed := &ServerList{}
-		if err := mixed.SetServers(addrs[0], closedAddr(t)); err != nil {
-			t.Fatalf("unable to set servers in selector: %s", err)
-		}
+		require.NoError(t, mixed.SetServers(addrs[0], closedAddr(t)), "unable to set servers in selector")
 		mixedClient := NewFromSelector(mixed)
 		t.Cleanup(mixedClient.Close)
 
 		var keys []string
-		if err := mixed.Each(func(addr net.Addr) error {
+		require.NoError(t, mixed.Each(func(addr net.Addr) error {
 			keys = append(keys, keyOnServer(t, mixed, addr, "mixed"))
 			return nil
-		}); err != nil {
-			t.Fatalf("Each: %v", err)
-		}
-		if err := direct[0].Set(&Item{Key: keys[0], Value: []byte("live")}); err != nil {
-			t.Fatalf("Set: %v", err)
-		}
+		}))
+		require.NoError(t, direct[0].Set(&Item{Key: keys[0], Value: []byte("live")}))
 
 		got, err := mixedClient.GetMulti(ctx, keys)
-		if err == nil {
-			t.Fatalf("GetMulti returned no error, want the error of the dead server")
-		}
-		if item, ok := got[keys[0]]; !ok || string(item.Value) != "live" {
-			t.Fatalf("GetMulti returned %v, want the item of the live server", got)
-		}
+		require.Error(t, err, "want the error of the dead server")
+		require.Contains(t, got, keys[0], "want the item of the live server")
+		require.Equal(t, "live", string(got[keys[0]].Value))
 	})
 
 	t.Run("GetMulti finds the items with the shard key and the allocator in either option order", func(t *testing.T) {
@@ -1810,57 +1466,40 @@ func TestWithShardKey(t *testing.T) {
 		} {
 			getsBefore := alloc.numGets
 			got, err := c.GetMulti(ctx, keys, opts...)
-			if err != nil {
-				t.Fatalf("GetMulti: %v", err)
-			}
-			if len(got) != len(keys) {
-				t.Fatalf("GetMulti found %d of %d items", len(got), len(keys))
-			}
-			if alloc.numGets == getsBefore {
-				t.Fatalf("GetMulti did not use the allocator")
-			}
+			require.NoError(t, err)
+			require.Len(t, got, len(keys))
+			require.Greater(t, alloc.numGets, getsBefore, "GetMulti did not use the allocator")
 		}
 	})
 
 	t.Run("an empty shard key picks the server of the item key", func(t *testing.T) {
 		key := stringOnOtherServer(t, servers, "")
 		keyAddr, err := servers.PickServer(key)
-		if err != nil {
-			t.Fatalf("PickServer: %v", err)
-		}
+		require.NoError(t, err)
 		wantServer := serverIndex(t, servers, keyAddr)
-		if err := c.Set(&Item{Key: key, Value: []byte("v")}, WithShardKey("")); err != nil {
-			t.Fatalf("Set: %v", err)
-		}
+		require.NoError(t, c.Set(&Item{Key: key, Value: []byte("v")}, WithShardKey("")))
 
 		for i, d := range direct {
 			_, err := d.Get(key)
-			if holds := err == nil; holds != (i == wantServer) {
-				t.Fatalf("server %d holds the item: %v, want %v", i, holds, i == wantServer)
-			}
+			require.Equal(t, i == wantServer, err == nil, "server %d holds the item", i)
 		}
-		if _, err := c.Get(key, WithShardKey("")); err != nil {
-			t.Fatalf("Get: %v", err)
-		}
+
+		_, err = c.Get(key, WithShardKey(""))
+		require.NoError(t, err)
 	})
 
 	t.Run("Set, Get and GetMulti accept a shard key of 250 bytes", func(t *testing.T) {
 		key := "longest-shard-key-item"
 		withShardKey := WithShardKey(strings.Repeat("x", 250))
 
-		if err := c.Set(&Item{Key: key, Value: []byte("v")}, withShardKey); err != nil {
-			t.Fatalf("Set: %v", err)
-		}
-		if _, err := c.Get(key, withShardKey); err != nil {
-			t.Fatalf("Get: %v", err)
-		}
+		require.NoError(t, c.Set(&Item{Key: key, Value: []byte("v")}, withShardKey))
+
+		_, err := c.Get(key, withShardKey)
+		require.NoError(t, err)
+
 		got, err := c.GetMulti(ctx, []string{key}, withShardKey)
-		if err != nil {
-			t.Fatalf("GetMulti: %v", err)
-		}
-		if len(got) != 1 {
-			t.Fatalf("GetMulti found %d of 1 items", len(got))
-		}
+		require.NoError(t, err)
+		require.Len(t, got, 1)
 	})
 
 	t.Run("every method returns ErrMalformedKey and picks no server for an illegal shard key", func(t *testing.T) {
@@ -1913,15 +1552,9 @@ func TestWithShardKey(t *testing.T) {
 				}
 
 				for method, call := range calls {
-					if err := call(); !errors.Is(err, ErrMalformedKey) {
-						t.Errorf("%s returned %v, want ErrMalformedKey", method, err)
-					}
+					assert.ErrorIs(t, call(), ErrMalformedKey, "method %s", method)
 				}
-				recorder.mu.Lock()
-				defer recorder.mu.Unlock()
-				if len(recorder.picked) != 0 {
-					t.Errorf("the selector picked %d times, want no pick", len(recorder.picked))
-				}
+				assert.Empty(t, recorder.pickedKeys(), "the selector should pick nothing")
 			})
 		}
 	})
@@ -1932,12 +1565,10 @@ func TestWithShardKey(t *testing.T) {
 		firstShardKey := stringOnOtherServer(t, servers, shardKey)
 
 		item := &Item{Key: key, Value: []byte("v")}
-		if err := c.Set(item, WithShardKey(firstShardKey), WithShardKey(shardKey)); err != nil {
-			t.Fatalf("Set: %v", err)
-		}
-		if _, err := c.Get(key, WithShardKey(shardKey)); err != nil {
-			t.Fatalf("Get: %v", err)
-		}
+		require.NoError(t, c.Set(item, WithShardKey(firstShardKey), WithShardKey(shardKey)))
+
+		_, err := c.Get(key, WithShardKey(shardKey))
+		require.NoError(t, err)
 	})
 
 	t.Run("every method returns ErrMalformedKey and opens no connection for an illegal item key with a legal shard key", func(t *testing.T) {
@@ -1978,13 +1609,9 @@ func TestWithShardKey(t *testing.T) {
 		}
 
 		for name, call := range calls {
-			if err := call(); !errors.Is(err, ErrMalformedKey) {
-				t.Errorf("%s returned %v, want ErrMalformedKey", name, err)
-			}
+			assert.ErrorIs(t, call(), ErrMalformedKey, "method %s", name)
 		}
-		if got := dials.Load(); got != 0 {
-			t.Errorf("the client opened %d connections, want none", got)
-		}
+		assert.Zero(t, dials.Load(), "the client should open no connections")
 	})
 }
 
@@ -2031,17 +1658,11 @@ func storeItems(t *testing.T, c *Client, servers *ServerList, prefix string, n i
 	for i := range keys {
 		keys[i] = fmt.Sprintf("%s-%d", prefix, i)
 		addr, err := servers.PickServer(keys[i])
-		if err != nil {
-			t.Fatalf("PickServer: %v", err)
-		}
+		require.NoError(t, err)
 		owners[addr.String()] = struct{}{}
-		if err := c.Set(&Item{Key: keys[i], Value: []byte(keys[i])}, opts...); err != nil {
-			t.Fatalf("Set %q: %v", keys[i], err)
-		}
+		require.NoError(t, c.Set(&Item{Key: keys[i], Value: []byte(keys[i])}, opts...), "Set %q", keys[i])
 	}
-	if len(owners) < 2 {
-		t.Fatalf("the keys with prefix %q hash to one server, want at least two", prefix)
-	}
+	require.GreaterOrEqual(t, len(owners), 2, "the keys with prefix %q should hash to at least two servers", prefix)
 	return keys
 }
 
@@ -2050,20 +1671,16 @@ func stringOnOtherServer(t *testing.T, servers *ServerList, ref string) string {
 	t.Helper()
 
 	refAddr, err := servers.PickServer(ref)
-	if err != nil {
-		t.Fatalf("PickServer: %v", err)
-	}
+	require.NoError(t, err)
 	for i := 0; i < 1000; i++ {
 		candidate := fmt.Sprintf("%s-shard-%d", ref, i)
 		addr, err := servers.PickServer(candidate)
-		if err != nil {
-			t.Fatalf("PickServer: %v", err)
-		}
+		require.NoError(t, err)
 		if addr.String() != refAddr.String() {
 			return candidate
 		}
 	}
-	t.Fatalf("no string picks a server other than the one of %q", ref)
+	require.Failf(t, "no string picks another server", "no string picks a server other than the one of %q", ref)
 	return ""
 }
 
@@ -2074,14 +1691,12 @@ func keyOnServer(t *testing.T, servers *ServerList, addr net.Addr, prefix string
 	for i := 0; i < 1000; i++ {
 		key := fmt.Sprintf("%s-%d", prefix, i)
 		picked, err := servers.PickServer(key)
-		if err != nil {
-			t.Fatalf("PickServer: %v", err)
-		}
+		require.NoError(t, err)
 		if picked.String() == addr.String() {
 			return key
 		}
 	}
-	t.Fatalf("no key picks the server %s", addr)
+	require.Failf(t, "no key picks the server", "no key picks the server %s", addr)
 	return ""
 }
 
@@ -2097,9 +1712,7 @@ func serverIndex(t *testing.T, servers *ServerList, addr net.Addr) int {
 		index++
 		return nil
 	})
-	if found < 0 {
-		t.Fatalf("the server %s is not in the list", addr)
-	}
+	require.GreaterOrEqual(t, found, 0, "the server %s is not in the list", addr)
 	return found
 }
 
@@ -2108,12 +1721,8 @@ func closedAddr(t *testing.T) string {
 	t.Helper()
 
 	l, err := net.Listen("tcp", "localhost:0")
-	if err != nil {
-		t.Fatalf("Listen: %v", err)
-	}
+	require.NoError(t, err)
 	addr := l.Addr().String()
-	if err := l.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
+	require.NoError(t, l.Close())
 	return addr
 }
