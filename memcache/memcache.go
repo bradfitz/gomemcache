@@ -179,13 +179,6 @@ func NewFromSelector(ss ServerSelector) *Client {
 	return NewStripedFromSelector(ss, 1)
 }
 
-// NewShardedFromSelector is the former name of NewStripedFromSelector.
-//
-// Deprecated: Use NewStripedFromSelector.
-func NewShardedFromSelector(ss ServerSelector, numStripes int) *Client {
-	return NewStripedFromSelector(ss, numStripes)
-}
-
 // NewStripedFromSelector returns a new Client using the provided ServerSelector
 // with the free connection lists split into numStripes stripes.
 func NewStripedFromSelector(ss ServerSelector, numStripes int) *Client {
