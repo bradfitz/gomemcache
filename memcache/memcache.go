@@ -1039,10 +1039,8 @@ func (c *Client) setAddr(addr net.Addr, items []*Item, batchSize int) (StorageMu
 
 	var out StorageMultiResult
 	for chunk := range slices.Chunk(items, batchSize) {
-		cn.extendDeadline()
-
 		var result StorageMultiResult
-		result, err = c.populateSetBatch(cn.rw, chunk)
+		result, err = c.populateSetBatch(cn, chunk)
 		if err != nil {
 			return out, err
 		}
@@ -1053,42 +1051,54 @@ func (c *Client) setAddr(addr net.Addr, items []*Item, batchSize int) (StorageMu
 	return out, nil
 }
 
-func (c *Client) populateSetBatch(rw *bufio.ReadWriter, items []*Item) (StorageMultiResult, error) {
+func (c *Client) populateSetBatch(cn *conn, items []*Item) (StorageMultiResult, error) {
 	// Fatal errors (errors doing reads or writes) result in returning an empty
 	// result object. This is important because we compute "failed" items later
 	// as any items that we don't have an explicit response (success or not) for.
 	// By not including the items in a Rejected/Stored/NotStored/ServerError counter
 	// we're indicating that they are "failed".
 	for _, item := range items {
-		_, err := fmt.Fprintf(rw, "ms %s %d q T%d F%d\r\n", item.Key, len(item.Value), item.Expiration, item.Flags)
+		// Extend the deadline before we write each item otherwise we use the same
+		// timeout for all items and we don't know how large they each are.
+		cn.extendDeadline()
+
+		_, err := fmt.Fprintf(cn.rw, "ms %s %d q T%d F%d\r\n", item.Key, len(item.Value), item.Expiration, item.Flags)
 		if err != nil {
 			return StorageMultiResult{}, err
 		}
-		if _, err = rw.Write(item.Value); err != nil {
+		if _, err = cn.rw.Write(item.Value); err != nil {
 			return StorageMultiResult{}, err
 		}
-		if _, err = rw.Write(crlf); err != nil {
+		if _, err = cn.rw.Write(crlf); err != nil {
 			return StorageMultiResult{}, err
 		}
 	}
+
+	// Extend the deadline after item writes before writing the meta no-op and flushing.
+	cn.extendDeadline()
 
 	// We're using the quiet flag, `q`, above so we don't know if we should expect
 	// any response on the connection (there's no response on success but errors are
 	// returned). Send a "no-op" command at the end so that when we get a response
 	// to the no-op command, we know we've already parsed any possible output from
 	// the store commands.
-	if _, err := rw.Write(metaNop); err != nil {
+	if _, err := cn.rw.Write(metaNop); err != nil {
 		return StorageMultiResult{}, err
 	}
 
-	if err := rw.Flush(); err != nil {
+	if err := cn.rw.Flush(); err != nil {
 		return StorageMultiResult{}, err
 	}
 
 	result := StorageMultiResult{}
 
 	for {
-		line, err := rw.ReadSlice('\n')
+		// We don't know how many responses to expect so extend our deadline after each
+		// line read. It would be a waste to do the work of writing a batch of items and
+		// then throw away the results and consider them failed.
+		cn.extendDeadline()
+
+		line, err := cn.rw.ReadSlice('\n')
 		if err != nil {
 			return StorageMultiResult{}, err
 		}
