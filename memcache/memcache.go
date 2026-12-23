@@ -744,6 +744,9 @@ func (c *Client) Delete(key string) error {
 }
 
 // DeleteAll deletes all items in the cache.
+//
+// Deprecated: This method only operates on a single server. Use FlushAll to
+// operate on all servers or Delete to remove a specific key.
 func (c *Client) DeleteAll() error {
 	return c.withKeyRw("", func(conn *conn) error {
 		return writeExpectf(conn.rw, resultDeleted, "flush_all\r\n")
