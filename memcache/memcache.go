@@ -266,6 +266,9 @@ func (cte *ConnectTimeoutError) Error() string {
 	return "memcache: connect timeout to " + cte.Addr.String()
 }
 
+func (*ConnectTimeoutError) Timeout() bool   { return true }
+func (*ConnectTimeoutError) Temporary() bool { return true }
+
 func (c *Client) dial(addr net.Addr) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), c.netTimeout())
 	defer cancel()

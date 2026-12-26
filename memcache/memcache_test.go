@@ -40,6 +40,17 @@ var debug = flag.Bool("debug", false, "be more verbose")
 
 const localhostTCPAddr = "localhost:11211"
 
+func TestConnectTimeoutError(t *testing.T) {
+	mc := New("127.0.0.1:11211")
+	mc.DialContext = func(context.Context, string, string) (net.Conn, error) {
+		return nil, context.DeadlineExceeded
+	}
+	_, err := mc.Get("key")
+	if ne, ok := err.(net.Error); !ok || !ne.Timeout() || !ne.Temporary() {
+		t.Fatalf("Get returned %T (%v), want a temporary net.Error timeout", err, err)
+	}
+}
+
 func TestLocalhost(t *testing.T) {
 	t.Parallel()
 	c, err := net.Dial("tcp", localhostTCPAddr)
